@@ -1,13 +1,31 @@
 "use client";
 
-import React, { useMemo, memo } from "react";
+import React, { useMemo, memo, useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Calendar, Users, Star } from "lucide-react";
-import escalaData from "../../../data/escala-2026.json";
+import { getChurchDateParts } from "@/lib/utils";
 
 interface EscalaItem {
-  date: string;
+  date: string; // YYYY-MM-DD
   people: string[];
+}
+
+/** Linha crua de /api/escala (modelo Scale do Prisma). */
+interface ScaleRecord {
+  id: string;
+  date: string;
+  year: number;
+  members: string[];
+}
+
+function toEscalaItems(records: ScaleRecord[]): EscalaItem[] {
+  return records
+    .map((record) => ({
+      // A API devolve ISO completo; a tela trabalha com YYYY-MM-DD.
+      date: String(record.date).slice(0, 10),
+      people: Array.isArray(record.members) ? record.members : [],
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date));
 }
 
 // Componente de card da semana otimizado
@@ -96,65 +114,93 @@ const WeekCard = memo(
 
 WeekCard.displayName = "WeekCard";
 
-const ScalePage = () => {
-  const { currentWeek, upcomingWeeks } = useMemo(() => {
-    // Formatar a data no formato YYYY-MM-DD
-    const formatDate = (date: Date): string => {
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, "0");
-      const day = String(date.getDate()).padStart(2, "0");
-      return `${year}-${month}-${day}`;
-    };
-
-    const today = new Date();
-    const dayOfWeek = today.getDay(); // 0 = domingo, 1 = segunda, etc.
-    const currentHour = today.getHours();
-
-    // Calcular o domingo da semana atual (último domingo que passou)
-    const currentSunday = new Date(today);
-    const daysSinceSunday = dayOfWeek; // 0 se for domingo, 1 se segunda, etc.
-    currentSunday.setDate(today.getDate() - daysSinceSunday);
-    currentSunday.setHours(0, 0, 0, 0);
-
-    // Calcular o próximo domingo
-    const nextSunday = new Date(currentSunday);
-    nextSunday.setDate(currentSunday.getDate() + 7);
-    nextSunday.setHours(0, 0, 0, 0);
-
-    // Determinar qual domingo usar:
-    // - Se hoje é domingo e ainda não são 23:00, usar este domingo
-    // - Caso contrário (é domingo e já passou das 23:00, ou não é domingo), usar o próximo domingo
-    let targetSunday: Date;
-
-    if (dayOfWeek === 0 && currentHour < 23) {
-      // É domingo e ainda não são 23:00, usar este domingo
-      targetSunday = currentSunday;
-    } else {
-      // É domingo e já passou das 23:00, ou não é domingo - usar o próximo domingo
-      targetSunday = nextSunday;
-    }
-
-    const targetSundayStr = formatDate(targetSunday);
-
-    // Encontrar a entrada do domingo alvo
-    const escala = escalaData as EscalaItem[];
-    const currentWeekIndex = escala.findIndex(
-      (item) => item.date === targetSundayStr
-    );
-
-    if (currentWeekIndex === -1) {
-      // Se não encontrar o domingo alvo, usar a primeira entrada
-      return {
-        currentWeek: escala[0] || null,
-        upcomingWeeks: escala.slice(1),
-      };
-    }
-
+/**
+ * Separa a escala em "semana atual" e "próximas".
+ *
+ * Antes a página lia `data/escala-2026.json` (estático) enquanto a API usava o
+ * banco — duas fontes divergentes, e a página ficaria vazia em 2027. Agora a
+ * fonte é o banco, pela API.
+ */
+function splitScale(escala: EscalaItem[]) {
+  if (escala.length === 0) {
     return {
-      currentWeek: escala[currentWeekIndex],
-      upcomingWeeks: escala.slice(currentWeekIndex + 1),
+      currentWeek: null as EscalaItem | null,
+      upcomingWeeks: [] as EscalaItem[],
+    };
+  }
+
+  // Data de hoje no fuso da igreja (mesma regra do resto do app).
+  const { year, month, day } = getChurchDateParts(new Date());
+  const todayStr = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+
+  // O próximo domingo a partir de hoje (inclusive hoje, se for domingo).
+  const found = escala.findIndex((item) => item.date >= todayStr);
+
+  if (found === -1) {
+    // Todas as escalas já passaram: mostra a mais recente como atual.
+    const last = escala[escala.length - 1];
+    return { currentWeek: last, upcomingWeeks: [] as EscalaItem[] };
+  }
+
+  return {
+    currentWeek: escala[found],
+    upcomingWeeks: escala.slice(found + 1),
+  };
+}
+
+const ScalePage = () => {
+  const [escala, setEscala] = useState<EscalaItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [erro, setErro] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function load() {
+      try {
+        const { year } = getChurchDateParts(new Date());
+
+        // Busca o ano atual e o seguinte: a virada de ano não deixa a página
+        // vazia, e a escala do próximo ano já aparece assim que for gerada.
+        const responses = await Promise.all([
+          fetch(`/api/escala?year=${year}`),
+          fetch(`/api/escala?year=${year + 1}`),
+        ]);
+
+        if (responses.some((response) => !response.ok)) {
+          throw new Error("Falha ao carregar a escala");
+        }
+
+        const parts = await Promise.all(
+          responses.map((response) => response.json() as Promise<ScaleRecord[]>)
+        );
+
+        if (cancelled) return;
+
+        const items = toEscalaItems(parts.flat());
+        setEscala(items);
+        setErro(
+          items.length === 0
+            ? "Nenhuma escala gerada ainda. Peça ao administrador para gerar a escala do ano."
+            : null
+        );
+      } catch {
+        if (!cancelled) setErro("Não foi possível carregar a escala.");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    load();
+    return () => {
+      cancelled = true;
     };
   }, []);
+
+  const { currentWeek, upcomingWeeks } = useMemo(
+    () => splitScale(escala),
+    [escala]
+  );
 
   return (
     <div className="min-h-[calc(100vh-3.5rem)]">
@@ -178,31 +224,52 @@ const ScalePage = () => {
 
       {/* Escala Section */}
       <div className="container mx-auto px-4 sm:px-4 py-6 sm:py-6 md:py-8 max-w-6xl">
-        <div className="space-y-6 sm:space-y-8 md:space-y-10">
-          {/* Card da semana atual - centralizado e verde */}
-          {currentWeek && (
-            <div className="flex justify-center">
-              <WeekCard week={currentWeek} isCurrentWeek={true} />
+        {loading ? (
+          <div className="flex items-center justify-center py-16">
+            <div className="text-center space-y-4">
+              <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-primary mx-auto"></div>
+              <p className="text-muted-foreground text-sm">
+                Carregando a escala...
+              </p>
             </div>
-          )}
+          </div>
+        ) : erro ? (
+          <div className="text-center py-12 sm:py-16">
+            <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-muted mb-4">
+              <Calendar className="w-8 h-8 text-muted-foreground" />
+            </div>
+            <h3 className="text-lg sm:text-xl font-semibold mb-2">
+              Escala indisponível
+            </h3>
+            <p className="text-muted-foreground max-w-md mx-auto">{erro}</p>
+          </div>
+        ) : (
+          <div className="space-y-6 sm:space-y-8 md:space-y-10">
+            {/* Card da semana atual - centralizado e verde */}
+            {currentWeek && (
+              <div className="flex justify-center">
+                <WeekCard week={currentWeek} isCurrentWeek={true} />
+              </div>
+            )}
 
-          {/* Cards das semanas seguintes - grid */}
-          {upcomingWeeks.length > 0 && (
-            <div>
-              <div className="flex items-center gap-2 mb-4 sm:mb-6 md:mb-8">
-                <Users className="w-4 h-4 sm:w-4 sm:h-4 text-muted-foreground flex-shrink-0" />
-                <h2 className="text-base sm:text-lg md:text-xl font-semibold">
-                  Próximas Semanas
-                </h2>
+            {/* Cards das semanas seguintes - grid */}
+            {upcomingWeeks.length > 0 && (
+              <div>
+                <div className="flex items-center gap-2 mb-4 sm:mb-6 md:mb-8">
+                  <Users className="w-4 h-4 sm:w-4 sm:h-4 text-muted-foreground flex-shrink-0" />
+                  <h2 className="text-base sm:text-lg md:text-xl font-semibold">
+                    Próximas Semanas
+                  </h2>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 md:gap-6 lg:gap-8">
+                  {upcomingWeeks.map((week) => (
+                    <WeekCard key={week.date} week={week} />
+                  ))}
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5 md:gap-6 lg:gap-8">
-                {upcomingWeeks.map((week) => (
-                  <WeekCard key={week.date} week={week} />
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
