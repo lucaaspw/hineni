@@ -4,12 +4,35 @@ import jwt from "jsonwebtoken";
 import { musicSchema, musicEditSchema } from "@/lib/validations";
 import { AUTH_CONFIG } from "@/lib/auth";
 
+// Campos da listagem leve: o suficiente para listar e buscar, sem o corpo
+// pesado da música (letra e cifra).
+const lightMusicSelect = {
+  id: true,
+  title: true,
+  artist: true,
+  externalLink: true,
+  isNewOfWeek: true,
+  tags: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
 // Cache em memória para músicas (10 minutos)
 // NOTA: Em ambientes serverless (Vercel, etc.), cada instância tem seu próprio cache.
 // Para produção em escala, considere usar Redis ou similar.
 let musicsCache: unknown[] | null = null;
 let cacheTimestamp: number = 0;
+
+// Cache separado para a listagem leve (sem letra/cifra).
+let musicsLightCache: unknown[] | null = null;
+let lightCacheTimestamp: number = 0;
+
 const CACHE_DURATION = 10 * 60 * 1000; // 10 minutos
+
+const LIGHT_CACHE_HEADERS = {
+  "Cache-Control": "public, max-age=300, s-maxage=600",
+  "X-Cache": "LIGHT",
+} as const;
 
 // Middleware para verificar autenticação
 async function verifyAuth(request: NextRequest) {
@@ -27,9 +50,40 @@ async function verifyAuth(request: NextRequest) {
   }
 }
 
-// GET - Listar todas as músicas
-export async function GET() {
+// GET - Listar músicas
+//
+// `?fields=light` devolve só os metadados (sem letra/cifra). A listagem da
+// biblioteca e o repertório usam esse modo: antes, toda abertura da página
+// baixava a letra e a cifra inteiras de cada música, o que dominava o tempo de
+// carregamento em catálogos grandes. A letra/cifra vem depois, sob demanda,
+// por /api/musics/[id].
+export async function GET(request: NextRequest) {
   try {
+    const light =
+      new URL(request.url).searchParams.get("fields") === "light";
+
+    if (light) {
+      const now = Date.now();
+
+      if (musicsLightCache && now - lightCacheTimestamp < CACHE_DURATION) {
+        return NextResponse.json(musicsLightCache, {
+          headers: LIGHT_CACHE_HEADERS,
+        });
+      }
+
+      const musics = await prisma.music.findMany({
+        select: lightMusicSelect,
+        orderBy: { title: "asc" },
+      });
+
+      musicsLightCache = musics;
+      lightCacheTimestamp = now;
+
+      return NextResponse.json(musics, {
+        headers: LIGHT_CACHE_HEADERS,
+      });
+    }
+
     const now = Date.now();
 
     // Verificar cache
@@ -173,6 +227,8 @@ export async function POST(request: NextRequest) {
 
     // Invalidar cache apenas se necessário
     musicsCache = null;
+    musicsLightCache = null;
+    lightCacheTimestamp = 0;
 
     return NextResponse.json(music, { status: 201 });
   } catch (error) {
@@ -285,6 +341,8 @@ export async function PUT(request: NextRequest) {
 
     // Invalidar cache apenas se necessário
     musicsCache = null;
+    musicsLightCache = null;
+    lightCacheTimestamp = 0;
 
     return NextResponse.json(music, {
       headers: {
@@ -327,6 +385,8 @@ export async function DELETE(request: NextRequest) {
 
     // Invalidar cache
     musicsCache = null;
+    musicsLightCache = null;
+    lightCacheTimestamp = 0;
 
     return NextResponse.json({ message: "Música removida com sucesso" }, {
       headers: {
