@@ -58,11 +58,14 @@ export async function GET(request: NextRequest) {
       },
     });
 
-    return NextResponse.json(scales, {
-      headers: {
-        "Cache-Control": "public, max-age=3600, s-maxage=3600",
-      },
-    });
+    // Sem cache quando vazio: se o admin gerar a escala logo depois de alguém
+    // abrir a página, essa pessoa veria "nenhuma escala" por uma hora.
+    const cacheHeaders =
+      scales.length > 0
+        ? { "Cache-Control": "public, max-age=300, s-maxage=600" }
+        : { "Cache-Control": "no-store, must-revalidate" };
+
+    return NextResponse.json(scales, { headers: cacheHeaders });
   } catch (error) {
     console.error("Erro ao buscar escalas:", error);
     return NextResponse.json(
@@ -141,12 +144,12 @@ export async function POST(request: NextRequest) {
       if (isNaN(date.getTime())) {
         throw new Error(`Data inválida: ${scale.date}`);
       }
-      
+
       // Validar membros
       if (!Array.isArray(scale.members) || scale.members.length === 0) {
         throw new Error(`Membros inválidos para a data ${date.toISOString()}`);
       }
-      
+
       return {
         date,
         year,
@@ -157,7 +160,7 @@ export async function POST(request: NextRequest) {
     // Criar escalas no banco de dados em lotes para evitar problemas
     const batchSize = 50;
     let totalCreated = 0;
-    
+
     for (let i = 0; i < dataToInsert.length; i += batchSize) {
       const batch = dataToInsert.slice(i, i + batchSize);
       const result = await prisma.scale.createMany({
@@ -166,7 +169,7 @@ export async function POST(request: NextRequest) {
       });
       totalCreated += result.count;
     }
-    
+
     const createdScales = { count: totalCreated };
 
     // Buscar as escalas criadas para retornar
@@ -184,13 +187,13 @@ export async function POST(request: NextRequest) {
       {
         status: 201,
         headers: {
-          "Cache-Control": "no-cache, no-store, must-revalidate",
+          "Cache-Control": "no-store, must-revalidate",
         },
       }
     );
   } catch (error) {
     console.error("Erro ao gerar escalas:", error);
-    
+
     // Log detalhado do erro em desenvolvimento
     if (process.env.NODE_ENV === "development") {
       console.error("Detalhes do erro:", {
@@ -199,7 +202,7 @@ export async function POST(request: NextRequest) {
         name: error instanceof Error ? error.name : undefined,
       });
     }
-    
+
     return NextResponse.json(
       {
         message: "Erro interno do servidor",
@@ -231,22 +234,24 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    const yearNum = parseInt(year, 10);
-    if (isNaN(yearNum)) {
-      return NextResponse.json(
-        { message: "Ano inválido" },
-        { status: 400 }
-      );
+    const targetYear = parseInt(year, 10);
+
+    if (isNaN(targetYear)) {
+      return NextResponse.json({ message: "Ano inválido" }, { status: 400 });
     }
 
-    const result = await prisma.scale.deleteMany({
-      where: { year: yearNum },
+    await prisma.scale.deleteMany({
+      where: { year: targetYear },
     });
 
-    return NextResponse.json({
-      message: `Escalas do ano ${yearNum} removidas com sucesso`,
-      deleted: result.count,
-    });
+    return NextResponse.json(
+      { message: `Escalas do ano ${targetYear} removidas com sucesso` },
+      {
+        headers: {
+          "Cache-Control": "no-store, must-revalidate",
+        },
+      }
+    );
   } catch (error) {
     console.error("Erro ao deletar escalas:", error);
     return NextResponse.json(
@@ -260,4 +265,3 @@ export async function DELETE(request: NextRequest) {
     );
   }
 }
-
