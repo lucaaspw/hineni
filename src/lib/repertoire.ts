@@ -1,3 +1,5 @@
+import { getMonthStart } from "@/lib/utils";
+
 /** Músicas da base por semana/domingo */
 export const REPERTOIRE_SIZE = 3;
 
@@ -13,7 +15,8 @@ export function getRepertoirePositions(): number[] {
 
 /** weekStart usado para armazenar as 2 novas do mês (dia 1 às 00:00) */
 export function getMonthNewWeekStart(date: Date = new Date()): Date {
-  return new Date(date.getFullYear(), date.getMonth(), 1, 0, 0, 0, 0);
+  // Dia 1 do mês às 00h no fuso da igreja (não no fuso do servidor).
+  return getMonthStart(date);
 }
 
 export function isMonthNewWeekStart(
