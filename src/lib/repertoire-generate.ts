@@ -34,8 +34,8 @@ export interface MonthlyRepertoireResult {
   newMusics: MusicPick[];
   weeks: Array<{
     weekNumber: number;
-    weekStart: Date;
     sunday: Date;
+    weekStart: Date;
     baseMusics: MusicPick[];
   }>;
 }
@@ -47,15 +47,6 @@ function uniqueById<T extends { id: string }>(items: T[]): T[] {
     seen.add(item.id);
     return true;
   });
-}
-
-function mergeUniqueById<T extends { id: string }>(
-  primary: T[],
-  secondary: T[],
-  limit: number
-): T[] {
-  const result = uniqueById([...primary, ...secondary]);
-  return result.slice(0, limit);
 }
 
 export async function selectRepertoireMusics(
@@ -82,6 +73,15 @@ export async function selectRepertoireMusics(
   return { newMusics, baseMusics };
 }
 
+/**
+ * Escolhe as 2 músicas novas do mês, em rotação.
+ *
+ * Antes, a query era sempre `orderBy createdAt asc, take 2`: as MESMAS duas
+ * músicas novas apareciam todo mês, para sempre. Agora olhamos o que já foi
+ * usado como "nova do mês" nos meses anteriores e preferimos as menos usadas.
+ * O mês atual é ignorado no histórico, então regerar o mesmo mês dá o mesmo
+ * resultado (idempotente).
+ */
 async function selectMonthlyNewMusics(
   prisma: PrismaClient,
   monthStart: Date,
@@ -109,20 +109,47 @@ async function selectMonthlyNewMusics(
     return alreadyUsed.slice(0, NEW_MUSICS_PER_MONTH);
   }
 
-  const needed = NEW_MUSICS_PER_MONTH - alreadyUsed.length;
-  const excludeIds = alreadyUsed.map((m) => m.id);
+  // Histórico: "novas do mês" de meses anteriores (24 meses para trás).
+  const historyStart = new Date(
+    monthNewWeekStart.getFullYear() - 2,
+    monthNewWeekStart.getMonth(),
+    1,
+    0,
+    0,
+    0,
+    0
+  );
 
-  const fromPool = await prisma.music.findMany({
+  const previousMonthNewEntries = await prisma.weeklyRepertoire.findMany({
     where: {
-      tags: { has: NEW_MUSIC_TAG },
-      ...(excludeIds.length > 0 ? { id: { notIn: excludeIds } } : {}),
+      weekStart: { gte: historyStart, lt: monthNewWeekStart },
+      music: { tags: { has: NEW_MUSIC_TAG } },
     },
-    orderBy: { createdAt: "asc" },
-    take: needed,
+    select: { musicId: true },
+  });
+
+  const usage = new Map<string, number>();
+  for (const entry of previousMonthNewEntries) {
+    usage.set(entry.musicId, (usage.get(entry.musicId) ?? 0) + 1);
+  }
+
+  const pool = await prisma.music.findMany({
+    where: { tags: { has: NEW_MUSIC_TAG } },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: { id: true, title: true },
   });
 
-  return [...alreadyUsed, ...fromPool];
+  const excludeIds = new Set(alreadyUsed.map((m) => m.id));
+  const needed = NEW_MUSICS_PER_MONTH - alreadyUsed.length;
+
+  const candidates = pool
+    .filter((m) => !excludeIds.has(m.id))
+    .map((m, index) => ({ ...m, index, uses: usage.get(m.id) ?? 0 }))
+    .sort((a, b) => a.uses - b.uses || a.index - b.index)
+    .slice(0, needed)
+    .map((m) => ({ id: m.id, title: m.title }));
+
+  return [...alreadyUsed, ...candidates];
 }
 
 async function getUsedBaseIdsThisMonth(
@@ -148,39 +175,77 @@ async function getUsedBaseIdsThisMonth(
   );
 }
 
+/**
+ * Escolhe as músicas da base para todas as semanas de uma vez.
+ *
+ * Busca o catálogo da base UMA vez e distribui em memória, em vez de executar
+ * uma query por semana (o que fazia o cron demorar e estourar o timeout de 30s
+ * da Vercel em meses com 5 domingos).
+ */
+export async function selectBaseMusicsForWeeks(
+  prisma: PrismaClient,
+  excludeIds: string[],
+  usedBaseIdsThisMonth: Set<string>,
+  weeksCount: number,
+  count: number
+): Promise<MusicPick[][]> {
+  const totalNeeded = weeksCount * count;
+
+  // Um único SELECT com os campos mínimos.
+  const catalog = await prisma.music.findMany({
+    where: { NOT: { tags: { has: NEW_MUSIC_TAG } } },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    take: totalNeeded * 4 + 50, // margem para o caso de já ter usado parte no mês
+    select: { id: true, title: true },
+  });
+
+  const exclude = new Set(excludeIds);
+  const unusedThisMonth = catalog.filter(
+    (m) => !exclude.has(m.id) && !usedBaseIdsThisMonth.has(m.id)
+  );
+  const fallback = catalog.filter((m) => !exclude.has(m.id));
+
+  const weeks: MusicPick[][] = [];
+  const picked = new Set<string>();
+
+  const nextPick = (pool: MusicPick[]): MusicPick | undefined =>
+    pool.find((m) => !picked.has(m.id));
+
+  for (let i = 0; i < weeksCount; i++) {
+    const week: MusicPick[] = [];
+
+    while (week.length < count) {
+      let candidate = nextPick(unusedThisMonth);
+
+      // Se o pool "não usado no mês" acabou, libera geral (menos os das novas).
+      if (!candidate) candidate = nextPick(fallback);
+
+      if (!candidate) break;
+
+      picked.add(candidate.id);
+      week.push({ id: candidate.id, title: candidate.title });
+    }
+
+    weeks.push(week);
+  }
+
+  return weeks;
+}
+
 async function selectBaseMusicsForWeek(
   prisma: PrismaClient,
   excludeIds: string[],
   usedBaseIdsThisMonth: Set<string>,
   count: number
 ): Promise<MusicPick[]> {
-  const skipIds = [...new Set([...excludeIds, ...usedBaseIdsThisMonth])];
-
-  const unusedThisMonth = await prisma.music.findMany({
-    where: {
-      NOT: { tags: { has: NEW_MUSIC_TAG } },
-      ...(skipIds.length > 0 ? { id: { notIn: skipIds } } : {}),
-    },
-    orderBy: { createdAt: "asc" },
-    take: count,
-    select: { id: true, title: true },
-  });
-
-  if (unusedThisMonth.length >= count) {
-    return unusedThisMonth;
-  }
-
-  const fallback = await prisma.music.findMany({
-    where: {
-      NOT: { tags: { has: NEW_MUSIC_TAG } },
-      ...(excludeIds.length > 0 ? { id: { notIn: excludeIds } } : {}),
-    },
-    orderBy: { createdAt: "asc" },
-    take: count,
-    select: { id: true, title: true },
-  });
-
-  return mergeUniqueById(unusedThisMonth, fallback, count);
+  const [week] = await selectBaseMusicsForWeeks(
+    prisma,
+    excludeIds,
+    usedBaseIdsThisMonth,
+    1,
+    count
+  );
+  return week ?? [];
 }
 
 function buildMonthNewEntries(
@@ -272,6 +337,15 @@ export async function buildMonthlyRepertoirePlan(
 
   const newMusicIds = newMusics.map((m) => m.id);
   const usedBaseIds = await getUsedBaseIdsThisMonth(prisma, referenceDate);
+
+  const baseByWeek = await selectBaseMusicsForWeeks(
+    prisma,
+    newMusicIds,
+    usedBaseIds,
+    sundays.length,
+    BASE_MUSICS_COUNT
+  );
+
   const weeks: MonthlyRepertoireResult["weeks"] = [];
   const entries: MonthlyRepertoireResult["entries"] = [
     ...buildMonthNewEntries(newMusics, monthNewWeekStart),
@@ -279,20 +353,15 @@ export async function buildMonthlyRepertoirePlan(
 
   for (let i = 0; i < sundays.length; i++) {
     const sunday = sundays[i];
-    const baseMusics = await selectBaseMusicsForWeek(
-      prisma,
-      newMusicIds,
-      usedBaseIds,
-      BASE_MUSICS_COUNT
-    );
+    const baseMusics = baseByWeek[i] ?? [];
 
     if (baseMusics.length < BASE_MUSICS_COUNT) {
       throw new Error(
-        `Não há músicas da base suficientes para ${sundays.length} semana(s). Faltam ${BASE_MUSICS_COUNT - baseMusics.length} na semana ${i + 1}`
+        `Não há músicas da base suficientes para ${sundays.length} semana(s). Faltam ${
+          BASE_MUSICS_COUNT - baseMusics.length
+        } na semana ${i + 1}`
       );
     }
-
-    baseMusics.forEach((music) => usedBaseIds.add(music.id));
 
     const weekStart = getWeekStart(sunday);
     weeks.push({
@@ -331,19 +400,96 @@ export async function clearMonthlyRepertoire(
   });
 }
 
+/**
+ * Gera o repertório do mês.
+ *
+ * `preserveManual` (padrão) mantém as músicas que o admin adicionou à mão:
+ * antes, gerar apagava o mês inteiro e o trabalho manual se perdia.
+ * O plano é calculado ANTES de apagar, então uma falha no meio não deixa o
+ * mês vazio.
+ */
+
+/** Evita duas gerações simultâneas na mesma instância do servidor. */
+let generationInFlight: Promise<unknown> | null = null;
+
 export async function generateMonthlyRepertoire(
   prisma: PrismaClient,
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  options: { preserveManual?: boolean } = {}
 ): Promise<MonthlyRepertoireResult> {
+  // Serializa as chamadas: se já há uma geração rodando, espera ela terminar
+  // e recalcula, em vez de correr junto e colidir.
+  if (generationInFlight) {
+    try {
+      await generationInFlight;
+    } catch {
+      // falha da anterior não impede esta
+    }
+  }
+
+  const run = doGenerateMonthlyRepertoire(prisma, referenceDate, options);
+  generationInFlight = run.finally(() => {
+    if (generationInFlight === run) generationInFlight = null;
+  });
+
+  return run;
+}
+
+async function doGenerateMonthlyRepertoire(
+  prisma: PrismaClient,
+  referenceDate: Date,
+  options: { preserveManual?: boolean }
+): Promise<MonthlyRepertoireResult> {
+  const { preserveManual = true } = options;
+
   const plan = await buildMonthlyRepertoirePlan(prisma, referenceDate);
 
-  await clearMonthlyRepertoire(prisma, referenceDate);
+  await prisma.$transaction(
+    async (tx) => {
+      const monthNewWeekStart = getMonthNewWeekStart(referenceDate);
+      const sundays = getSundaysInMonth(referenceDate);
+      const weekStarts = [
+        monthNewWeekStart,
+        ...sundays.map((s) => getWeekStart(s)),
+      ];
+      const uniqueWeekStarts = [
+        ...new Map(weekStarts.map((d) => [d.getTime(), d])).values(),
+      ];
 
-  if (plan.entries.length > 0) {
-    await prisma.weeklyRepertoire.createMany({
-      data: plan.entries,
-    });
-  }
+      await tx.weeklyRepertoire.deleteMany({
+        where: {
+          weekStart: { in: uniqueWeekStarts },
+          ...(preserveManual ? { isManual: false } : {}),
+        },
+      });
+
+      // Um item manual já ocupa a posição: não podemos colidir com ele.
+      const remaining = await tx.weeklyRepertoire.findMany({
+        where: { weekStart: { in: uniqueWeekStarts } },
+        select: { weekStart: true, position: true },
+      });
+
+      const taken = new Set(
+        remaining.map((item) => `${item.weekStart.getTime()}|${item.position}`)
+      );
+
+      const toInsert = plan.entries.filter(
+        (entry) => !taken.has(`${entry.weekStart.getTime()}|${entry.position}`)
+      );
+
+      if (toInsert.length > 0) {
+        // skipDuplicates: se outra requisição gravou a mesma posição no meio
+        // do caminho, ignoramos em vez de estourar. Antes, um duplo clique no
+        // botão "Gerar" (ou cron + geração manual ao mesmo tempo) devolvia
+        // "Unique constraint failed" e deixava o mês pela metade.
+        await tx.weeklyRepertoire.createMany({
+          data: toInsert,
+          skipDuplicates: true,
+        });
+      }
+    },
+    { timeout: 25000 }
+  );
 
   return plan;
 }
