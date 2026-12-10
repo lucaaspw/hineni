@@ -24,7 +24,9 @@ interface Music {
   id: string;
   title: string;
   artist?: string;
-  lyrics: string;
+  // Na listagem leve (fields=light) a letra e a cifra vêm vazias e são
+  // carregadas sob demanda por /api/musics/[id].
+  lyrics?: string;
   chords?: string;
   externalLink?: string;
   isNewOfWeek: boolean;
@@ -57,7 +59,7 @@ const MusicCard = memo(
     isAuthenticated,
   }: {
     music: Music;
-    onViewMusic: (music: Music) => void;
+    onViewMusic: (music: Music) => void | Promise<void>;
     onEditMusic?: (music: Music) => void;
     isAuthenticated?: boolean;
   }) => {
@@ -75,11 +77,11 @@ const MusicCard = memo(
       [music, onEditMusic]
     );
 
-    const truncatedLyrics = useMemo(() => {
+    // A listagem leve não traz a letra; o card mostra só os metadados.
+    const preview = useMemo(() => {
+      if (!music.lyrics) return null;
       const lines = music.lyrics.split("\n");
-      return lines.length > 3
-        ? lines.slice(0, 3).join("\n") + "..."
-        : music.lyrics;
+      return lines.length > 3 ? lines.slice(0, 3).join("\n") + "..." : music.lyrics;
     }, [music.lyrics]);
 
     return (
@@ -164,9 +166,13 @@ const MusicCard = memo(
         </CardHeader>
         <CardContent className="pt-0">
           <div className="space-y-2">
-            <p className="text-sm text-muted-foreground line-clamp-3">
-              {truncatedLyrics}
-            </p>
+            {preview ? (
+              <p className="text-sm text-muted-foreground line-clamp-3">{preview}</p>
+            ) : (
+              <p className="text-sm text-muted-foreground/70">
+                Toque em Ver para abrir a letra e a cifra.
+              </p>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -208,6 +214,7 @@ export default function LouvoresPage() {
   const [searchTerm, setSearchTerm] = useState("");
   const [loading, setLoading] = useState(true);
   const [selectedMusic, setSelectedMusic] = useState<Music | null>(null);
+  const [loadingMusicId, setLoadingMusicId] = useState<string | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [showEditForm, setShowEditForm] = useState(false);
   const [editFormData, setEditFormData] = useState({
@@ -227,10 +234,38 @@ export default function LouvoresPage() {
     setSearchTerm(value);
   }, []);
 
-  // Memoização da função de visualização
-  const handleViewMusic = useCallback((music: Music) => {
-    setSelectedMusic(music);
+  /**
+   * Busca a música completa (com letra e cifra) e guarda no estado.
+   * A listagem é leve, então o corpo vem só quando é preciso.
+   */
+  const loadFullMusic = useCallback(async (id: string): Promise<Music | null> => {
+    setLoadingMusicId(id);
+    try {
+      const response = await fetch(`/api/musics/${id}`);
+      if (!response.ok) {
+        toast.error("Não foi possível carregar a letra desta música.");
+        return null;
+      }
+      const full: Music = await response.json();
+      setMusics((prev) =>
+        prev.map((item) => (item.id === full.id ? { ...item, ...full } : item))
+      );
+      return full;
+    } catch {
+      toast.error("Não foi possível carregar a letra desta música.");
+      return null;
+    } finally {
+      setLoadingMusicId(null);
+    }
   }, []);
+
+  const handleViewMusic = useCallback(
+    async (music: Music) => {
+      const full = await loadFullMusic(music.id);
+      setSelectedMusic(full ?? music);
+    },
+    [loadFullMusic]
+  );
 
   // Verificar autenticação
   const checkAuth = useCallback(async () => {
@@ -247,19 +282,26 @@ export default function LouvoresPage() {
   }, []);
 
   // Função para abrir modal de edição
-  const handleEditMusic = useCallback((music: Music) => {
-    setEditFormData({
-      id: music.id,
-      title: music.title,
-      artist: music.artist || "",
-      lyrics: music.lyrics,
-      chords: music.chords || "",
-      externalLink: music.externalLink || "",
-      isNewOfWeek: music.isNewOfWeek,
-    });
-    setShowEditForm(true);
-    setErrorMessage("");
-  }, []);
+  const handleEditMusic = useCallback(
+    async (music: Music) => {
+      // O formulário precisa de letra e cifra, que a listagem leve não traz.
+      const full = await loadFullMusic(music.id);
+      const source = full ?? music;
+
+      setEditFormData({
+        id: source.id,
+        title: source.title,
+        artist: source.artist || "",
+        lyrics: source.lyrics || "",
+        chords: source.chords || "",
+        externalLink: source.externalLink || "",
+        isNewOfWeek: source.isNewOfWeek,
+      });
+      setShowEditForm(true);
+      setErrorMessage("");
+    },
+    [loadFullMusic]
+  );
 
   // Função para atualizar música
   const handleEditSubmit = useCallback(
@@ -280,11 +322,9 @@ export default function LouvoresPage() {
         if (response.ok) {
           const updatedMusic = await response.json();
 
-          // Atualizar cache local
-          musicsCache = null; // Invalidar cache
+          musicsCache = null;
           cacheTimestamp = 0;
 
-          // Atualizar estado local
           setMusics((prev) =>
             prev.map((music) =>
               music.id === updatedMusic.id ? updatedMusic : music
@@ -327,7 +367,6 @@ export default function LouvoresPage() {
   const fetchMusics = useCallback(async () => {
     const now = Date.now();
 
-    // Verificar cache primeiro
     if (musicsCache && now - cacheTimestamp < CACHE_DURATION) {
       const sortedMusics = [...musicsCache].sort((a, b) =>
         a.title.localeCompare(b.title, "pt-BR", { sensitivity: "base" })
@@ -339,18 +378,13 @@ export default function LouvoresPage() {
     }
 
     try {
-      const response = await fetch("/api/musics", {
-        headers: {
-          "Cache-Control": "max-age=600",
-        },
-      });
+      // Listagem leve: sem letra/cifra. O corpo vem ao abrir o card.
+      const response = await fetch("/api/musics?fields=light");
       if (response.ok) {
         const data = await response.json();
-        // Ordenar alfabeticamente por título
         const sortedData = [...data].sort((a, b) =>
           a.title.localeCompare(b.title, "pt-BR", { sensitivity: "base" })
         );
-        // Atualizar cache
         musicsCache = sortedData;
         cacheTimestamp = now;
         setMusics(sortedData);
@@ -371,7 +405,6 @@ export default function LouvoresPage() {
   // Memoização do filtro de músicas otimizada
   useEffect(() => {
     if (!searchTerm.trim()) {
-      // Manter ordenação alfabética mesmo sem busca
       const sorted = [...musics].sort((a, b) =>
         a.title.localeCompare(b.title, "pt-BR", { sensitivity: "base" })
       );
@@ -385,7 +418,6 @@ export default function LouvoresPage() {
         music.title.toLowerCase().includes(searchLower) ||
         (music.artist && music.artist.toLowerCase().includes(searchLower))
     );
-    // Ordenar resultados filtrados alfabeticamente
     const sortedFiltered = [...filtered].sort((a, b) =>
       a.title.localeCompare(b.title, "pt-BR", { sensitivity: "base" })
     );

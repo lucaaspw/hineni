@@ -13,14 +13,21 @@ import { Select } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
 import { Music, FileText, Guitar, X } from "lucide-react";
 import { disableBodyScroll, enableBodyScroll, truncateTitle } from "@/lib/utils";
-import { detectOriginalKey, transposeChords } from "@/lib/chord-transposer";
-import { AVAILABLE_KEYS, calculateSemitones } from "@/lib/chord-processor";
+import { AVAILABLE_KEYS } from "@/lib/chord-processor";
+import {
+  detectKey,
+  isChordLine,
+  parseChord,
+  semitonesBetween,
+  transposeChordText,
+} from "@/lib/chords";
 
 interface Music {
   id: string;
   title: string;
   artist?: string;
-  lyrics: string;
+  // A listagem leve não traz letra/cifra; chegam por /api/musics/[id].
+  lyrics?: string;
   chords?: string;
   externalLink?: string;
   isNewOfWeek?: boolean;
@@ -58,7 +65,7 @@ export const MusicViewer = memo(
     // Detectar tom original quando a música mudar
     useEffect(() => {
       if (music?.chords) {
-        const detected = detectOriginalKey(music.chords);
+        const detected = detectKey(music.chords);
         setDetectedKey(detected);
         setSelectedKey(detected || "");
       } else {
@@ -70,16 +77,24 @@ export const MusicViewer = memo(
     // Processar acordes com cores e transposição
     const coloredChords = useMemo(() => {
       if (!music?.chords) return null;
-      
-      // Se houver um tom selecionado e for diferente do detectado, transpor
+
       let chordsToProcess = music.chords;
-      if (selectedKey && detectedKey && selectedKey !== detectedKey && selectedKey !== "") {
-        const semitones = calculateSemitones(detectedKey, selectedKey);
+      if (
+        selectedKey &&
+        detectedKey &&
+        selectedKey !== detectedKey &&
+        selectedKey !== ""
+      ) {
+        const semitones = semitonesBetween(detectedKey, selectedKey);
         if (semitones !== 0) {
-          chordsToProcess = transposeChords(music.chords, semitones);
+          chordsToProcess = transposeChordText(
+            music.chords,
+            semitones,
+            selectedKey
+          );
         }
       }
-      
+
       return processChordsWithColors(chordsToProcess);
     }, [music?.chords, selectedKey, detectedKey]);
 
@@ -87,15 +102,17 @@ export const MusicViewer = memo(
 
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="w-full h-full sm:w-auto sm:h-auto sm:max-w-2xl md:max-w-3xl lg:max-w-4xl sm:max-h-[calc(100vh-2rem)] p-0 overflow-hidden" showCloseButton={false}>
+        <DialogContent
+          className="w-full h-full sm:w-auto sm:h-auto sm:max-w-2xl md:max-w-3xl lg:max-w-4xl sm:max-h-[calc(100vh-2rem)] p-0 overflow-hidden"
+          showCloseButton={false}
+        >
           <DialogHeader className="px-3 sm:px-4 md:px-6 pt-3 sm:pt-4 md:pt-6 pb-2 sm:pb-3 md:pb-4 flex-shrink-0 relative">
-            {/* Botão de fechar que cobre todo o header */}
             <DialogClose className="absolute inset-0 z-10 flex items-center justify-end p-3 sm:p-4 md:p-6 bg-transparent hover:bg-muted/20 transition-colors rounded-t-lg">
               <div className="bg-background/90 backdrop-blur-sm rounded-full p-2 shadow-lg border">
                 <X className="w-4 h-4 sm:w-5 sm:h-5 text-foreground" />
               </div>
             </DialogClose>
-            
+
             <DialogTitle className="text-base sm:text-lg md:text-xl font-bold text-foreground flex items-center space-x-2 pr-6 sm:pr-8">
               <Music className="w-4 h-4 sm:w-5 sm:h-5 md:w-6 md:h-6 text-primary" />
               <span className="truncate">{truncateTitle(music.title)}</span>
@@ -105,7 +122,6 @@ export const MusicViewer = memo(
                 {music.artist}
               </p>
             )}
-            
           </DialogHeader>
 
           <div
@@ -140,50 +156,63 @@ export const MusicViewer = memo(
 
               <TabsContent value="lyrics" className="space-y-0">
                 <div className="bg-muted/30 rounded-lg py-5 px-2 sm:p-3 md:p-4 lg:p-6">
-                  <pre className="whitespace-pre-wrap text-xs sm:text-sm md:text-base leading-relaxed font-sans text-foreground">
-                    {music.lyrics}
-                  </pre>
+                  {music.lyrics ? (
+                    <pre className="whitespace-pre-wrap text-xs sm:text-sm md:text-base leading-relaxed font-sans text-foreground">
+                      {music.lyrics}
+                    </pre>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      Carregando a letra...
+                    </p>
+                  )}
                 </div>
               </TabsContent>
 
               <TabsContent value="chords" className="space-y-0">
-              {music.chords && (
-              <div className="mt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4">
-                {detectedKey && (
-                  <div className="text-xs sm:text-sm text-muted-foreground">
-                    Tom original: <span className="font-semibold text-foreground">{detectedKey}</span>
+                {music.chords && (
+                  <div className="mt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4">
+                    {detectedKey && (
+                      <div className="text-xs sm:text-sm text-muted-foreground">
+                        Tom original:{" "}
+                        <span className="font-semibold text-foreground">
+                          {detectedKey}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2 flex-1 sm:flex-initial sm:min-w-[200px]">
+                      <Label
+                        htmlFor="key-select-viewer"
+                        className="text-xs sm:text-sm whitespace-nowrap"
+                      >
+                        Transpor para:
+                      </Label>
+                      <Select
+                        id="key-select-viewer"
+                        value={selectedKey || detectedKey || ""}
+                        onChange={(e) => {
+                          const newKey = e.target.value;
+                          if (newKey === detectedKey || newKey === "") {
+                            setSelectedKey(detectedKey || "");
+                          } else {
+                            setSelectedKey(newKey);
+                          }
+                        }}
+                        className="flex-1"
+                      >
+                        <option value={detectedKey || ""}>
+                          {detectedKey || "Tom original"}
+                        </option>
+                        {AVAILABLE_KEYS.filter(
+                          (key) => key !== detectedKey
+                        ).map((key) => (
+                          <option key={key} value={key}>
+                            {key}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
                   </div>
                 )}
-                <div className="flex items-center gap-2 flex-1 sm:flex-initial sm:min-w-[200px]">
-                  <Label htmlFor="key-select-viewer" className="text-xs sm:text-sm whitespace-nowrap">
-                    Transpor para:
-                  </Label>
-                  <Select
-                    id="key-select-viewer"
-                    value={selectedKey || detectedKey || ""}
-                    onChange={(e) => {
-                      const newKey = e.target.value;
-                      // Se selecionar o tom original, resetar para o detectado
-                      if (newKey === detectedKey || newKey === "") {
-                        setSelectedKey(detectedKey || "");
-                      } else {
-                        setSelectedKey(newKey);
-                      }
-                    }}
-                    className="flex-1"
-                  >
-                    <option value={detectedKey || ""}>
-                      {detectedKey || "Tom original"}
-                    </option>
-                    {AVAILABLE_KEYS.filter(key => key !== detectedKey).map((key) => (
-                      <option key={key} value={key}>
-                        {key}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-              </div>
-            )}
                 {music.chords ? (
                   <div className="bg-muted/30 rounded-lg py-5 px-2 sm:p-3 md:p-4 lg:p-6">
                     <pre className="whitespace-pre-wrap text-xs sm:text-sm md:text-base leading-relaxed font-mono text-foreground">
@@ -217,117 +246,58 @@ export const MusicViewer = memo(
 MusicViewer.displayName = "MusicViewer";
 
 // Cor laranja para todos os acordes
-const CHORD_COLOR = "#f97316"; // Laranja
-
-// Mapeamento de notas válidas (para validação)
-const VALID_NOTES = new Set([
-  "C", "C#", "Db", "D", "D#", "Eb", "E", "F", "F#", "Gb", "G", "G#", "Ab", "A", "A#", "Bb", "B"
-]);
+const CHORD_COLOR = "#f97316";
 
 /**
- * Processa o texto da cifra e identifica acordes para aplicar cor laranja
+ * Colore os acordes da cifra.
+ *
+ * Usa a mesma identificação de linha de cifra do módulo @/lib/chords, então
+ * palavras da letra ("A graça", "E o Seu amor") nunca são pintadas como
+ * acorde. Acordes dentro de títulos de seção ("[Intro] C G") continuam
+ * coloridos.
  */
 function processChordsWithColors(chordsText: string): React.ReactNode[] {
   if (!chordsText) return [];
 
-  // Padrão regex para detectar acordes (similar ao chord-transposer.ts)
-  const chordPattern =
-    /\b([A-G](?:#|b)?)((?:m(?:aj|in|7|9|11|13|6|add\d+)?|dim|aug|sus[24]?|maj[79]?|add\d+|6\/9|7(?:sus[24]|b5|#5|b9|#9|#11|b13)?|9(?:sus4|b5|#5)?|11(?:b9)?|13(?:sus4|b9)?|6|°|ø|\+)?)(?:\/([A-G](?:#|b)?))?(?=\s|$|\n|[^\w#b\/])/g;
-
   const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match;
-  const matches: Array<{ index: number; fullMatch: string }> = [];
+  let key = 0;
 
-  // Identificar todos os acordes
-  while ((match = chordPattern.exec(chordsText)) !== null) {
-    const fullMatch = match[0];
-    const rootNote = match[1];
-    const quality = match[2] || "";
-    const bassNote = match[3] || "";
-    const matchIndex = match.index;
-
-    // Verificar contexto antes e depois do match para evitar falsos positivos
-    const charBefore = matchIndex > 0 ? chordsText[matchIndex - 1] : "";
-    const charAfter = matchIndex + fullMatch.length < chordsText.length 
-      ? chordsText[matchIndex + fullMatch.length] 
-      : "";
-
-    // Validar que a nota raiz é válida
-    const isValidRootNote = VALID_NOTES.has(rootNote);
-    
-    // Validar que é um acorde válido:
-    // 1. Deve ter modificadores de acorde (m, 7, etc) OU
-    // 2. Deve ter nota de baixo (ex: C/E) OU
-    // 3. Deve ser uma nota simples (C, D, F#) mas NÃO no meio de uma palavra
-    const hasQuality = quality.length > 0;
-    const hasBass = bassNote.length > 0 && VALID_NOTES.has(bassNote);
-    const isSimpleNote = /^[A-G](?:#|b)?$/.test(fullMatch);
-    
-    // Verificar se não está no meio de uma palavra (evita "Amor", "Dia", etc)
-    const isWordBoundary = 
-      charBefore === "" || 
-      /[\s\n\r\[\](){}|,.;:!?\-]/.test(charBefore) ||
-      !/[a-z]/.test(charBefore); // Não é letra minúscula antes
-    
-    // Verificar se o próximo caractere não é letra minúscula (evita "Amor", "Dia")
-    const isNotInWord = 
-      charAfter === "" || 
-      /[\s\n\r\[\](){}|,.;:!?\-]/.test(charAfter) ||
-      !/[a-z]/.test(charAfter); // Não é letra minúscula depois
-
-    // Validar que é um acorde válido
-    // Para notas simples sem modificadores, ser mais conservador
-    const isValidChord = 
-      isValidRootNote &&
-      (hasQuality || hasBass || (isSimpleNote && isWordBoundary && isNotInWord));
-
-    if (isValidChord) {
-      matches.push({
-        index: matchIndex,
-        fullMatch: fullMatch,
-      });
-    }
-  }
-
-  // Se não houver matches, retornar texto original
-  if (matches.length === 0) {
-    return [chordsText];
-  }
-
-  // Ordenar matches por índice para processar na ordem correta
-  matches.sort((a, b) => a.index - b.index);
-
-  // Processar o texto e aplicar cor laranja
-  matches.forEach((matchInfo, matchIndex) => {
-    // Adicionar texto antes do acorde
-    if (matchInfo.index > lastIndex) {
-      const textBefore = chordsText.substring(lastIndex, matchInfo.index);
-      if (textBefore) {
-        parts.push(textBefore);
+  const colorizeTokens = (text: string): React.ReactNode[] => {
+    const nodes: React.ReactNode[] = [];
+    for (const piece of text.split(/(\s+)/)) {
+      if (parseChord(piece)) {
+        nodes.push(
+          <span
+            key={`chord-${key++}`}
+            style={{ color: CHORD_COLOR, fontWeight: 600 }}
+          >
+            {piece}
+          </span>
+        );
+      } else {
+        nodes.push(piece);
       }
     }
+    return nodes;
+  };
 
-    // Adicionar acorde colorido de laranja
-    parts.push(
-      <span
-        key={`chord-${matchIndex}`}
-        style={{
-          color: CHORD_COLOR,
-          fontWeight: 600,
-        }}
-      >
-        {matchInfo.fullMatch}
-      </span>
-    );
+  const colorize = (line: string): React.ReactNode[] => {
+    if (isChordLine(line)) return colorizeTokens(line);
 
-    lastIndex = matchInfo.index + matchInfo.fullMatch.length;
+    // Linha de letra: só o marcador de seção pode trazer acordes.
+    const section = line.match(/^(\s*\[[^\]]+\]\s*)(.*)$/);
+    if (section) {
+      return [section[1], ...colorizeTokens(section[2])];
+    }
+
+    return [line];
+  };
+
+  const lines = chordsText.split("\n");
+  lines.forEach((line, index) => {
+    colorize(line).forEach((node) => parts.push(node));
+    if (index < lines.length - 1) parts.push("\n");
   });
-
-  // Adicionar texto restante
-  if (lastIndex < chordsText.length) {
-    parts.push(chordsText.substring(lastIndex));
-  }
 
   return parts;
 }

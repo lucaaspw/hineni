@@ -100,31 +100,38 @@ export async function fetchMonthRepertoireView(
 ): Promise<RepertoireMonthView> {
   const monthNewWeekStart = getMonthNewWeekStart(referenceDate);
   const sundays = getSundaysInMonth(referenceDate);
+  const weekStarts = sundays.map((sunday) => getWeekStart(sunday));
 
-  const monthNew = await prisma.weeklyRepertoire.findMany({
-    where: { weekStart: monthNewWeekStart },
+  // Uma query para a semana das novas + todas as semanas do mês.
+  // Antes era uma query por domingo (5 idas ao banco, ~500ms cada em
+  // conexão fria), o que dominava o tempo de abertura do admin.
+  const allWeekStarts = [monthNewWeekStart, ...weekStarts];
+
+  const rows = await prisma.weeklyRepertoire.findMany({
+    where: { weekStart: { in: allWeekStarts } },
     select: repertoireItemSelect,
-    orderBy: { position: "asc" },
+    orderBy: [{ weekStart: "asc" }, { position: "asc" }],
   });
 
-  const weeks: RepertoireWeekView[] = [];
+  const byWeekStart = new Map<number, RepertoireItemRecord[]>();
+  for (const row of rows) {
+    const key = row.weekStart.getTime();
+    const list = byWeekStart.get(key);
+    if (list) list.push(row as RepertoireItemRecord);
+    else byWeekStart.set(key, [row as RepertoireItemRecord]);
+  }
 
-  for (let i = 0; i < sundays.length; i++) {
-    const sunday = sundays[i];
-    const weekStart = getWeekStart(sunday);
-    const items = await prisma.weeklyRepertoire.findMany({
-      where: { weekStart },
-      select: repertoireItemSelect,
-      orderBy: { position: "asc" },
-    });
+  const monthNew = byWeekStart.get(monthNewWeekStart.getTime()) ?? [];
 
-    weeks.push({
-      weekNumber: i + 1,
+  const weeks: RepertoireWeekView[] = sundays.map((sunday, index) => {
+    const weekStart = weekStarts[index];
+    return {
+      weekNumber: index + 1,
       sunday: sunday.toISOString().split("T")[0],
       weekStart: weekStart.toISOString(),
-      items,
-    });
-  }
+      items: byWeekStart.get(weekStart.getTime()) ?? [],
+    };
+  });
 
   return { monthNew, weeks };
 }
