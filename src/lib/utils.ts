@@ -26,64 +26,132 @@ export function enableBodyScroll(scrollY?: number) {
 }
 
 /**
- * Calcula o início da semana (segunda-feira às 03h) para uma data
- * A semana começa na segunda-feira às 03h
- * @param date - Data de referência (padrão: hoje)
- * @returns Data da segunda-feira da semana (às 03h)
+ * Fuso da igreja. A regra "semana começa segunda às 03h" é em horário de
+ * Brasília, e não no fuso do servidor — na Vercel o processo roda em UTC, o
+ * que fazia a virada cair à meia-noite de Brasília (3h mais cedo) e o
+ * repertório "sumir" entre 00h e 03h de segunda.
  */
-export function getWeekStart(date: Date = new Date()): Date {
-  const d = new Date(date);
-  const day = d.getDay(); // 0 = domingo, 1 = segunda, etc.
-  const hour = d.getHours(); // Hora atual
+export const CHURCH_TIME_ZONE = "America/Sao_Paulo";
 
-  // Calcular a segunda-feira da semana atual
-  // Se é domingo (0), precisamos voltar 6 dias
-  // Se é segunda (1), é hoje mesmo (mas verificar hora)
-  // Se é terça a sábado (2-6), voltar (day - 1) dias
-  let daysToMonday = day === 0 ? 6 : day - 1;
+/** Offset (em ms) de um fuso para um dado instante. */
+function timeZoneOffsetMs(timeZone: string, date: Date): number {
+  const dtf = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
 
-  // Se é segunda-feira e antes das 03h, ainda estamos na semana anterior
-  if (day === 1 && hour < 3) {
-    daysToMonday = 7; // Voltar para a segunda anterior
-  }
-  // Se é domingo, sempre estamos na semana anterior (que termina segunda 03h)
-  else if (day === 0) {
-    daysToMonday = 6; // Voltar para a segunda anterior
-  }
+  const parts = dtf.formatToParts(date);
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
 
-  const weekStart = new Date(d);
-  weekStart.setDate(d.getDate() - daysToMonday);
-  weekStart.setHours(3, 0, 0, 0); // Segunda-feira às 03h
-  return weekStart;
+  const asUtc = Date.UTC(
+    get("year"),
+    get("month") - 1,
+    get("day"),
+    get("hour") % 24,
+    get("minute"),
+    get("second")
+  );
+
+  return asUtc - date.getTime();
+}
+
+/** Partes da data no fuso da igreja. */
+export function getChurchDateParts(date: Date = new Date()): {
+  year: number;
+  month: number; // 1-12
+  day: number;
+  hour: number;
+  weekday: number; // 0 = domingo
+} {
+  const shifted = new Date(date.getTime() + timeZoneOffsetMs(CHURCH_TIME_ZONE, date));
+  return {
+    year: shifted.getUTCFullYear(),
+    month: shifted.getUTCMonth() + 1,
+    day: shifted.getUTCDate(),
+    hour: shifted.getUTCHours(),
+    weekday: shifted.getUTCDay(),
+  };
 }
 
 /**
- * Calcula o fim da semana (próxima segunda-feira às 03h) para uma data
- * A semana termina na segunda-feira às 03h (quando começa a próxima semana)
- * @param date - Data de referência (padrão: hoje)
- * @returns Data da próxima segunda-feira às 03h (fim da semana atual)
+ * Converte uma data/hora do fuso da igreja para um Date (instante absoluto).
+ * `month` é 1-12.
+ */
+export function fromChurchTime(
+  year: number,
+  month: number,
+  day: number,
+  hour = 0,
+  minute = 0
+): Date {
+  const guess = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
+  const offset = timeZoneOffsetMs(CHURCH_TIME_ZONE, new Date(guess));
+  return new Date(guess - offset);
+}
+
+/**
+ * Início da semana: segunda-feira às 03h no fuso da igreja.
+ * A semana vai da segunda 03h até a próxima segunda 03h.
+ */
+export function getWeekStart(date: Date = new Date()): Date {
+  const { year, month, day, hour, weekday } = getChurchDateParts(date);
+
+  // Dia civil (no fuso da igreja) do início desta semana.
+  let daysBack = weekday === 0 ? 6 : weekday - 1;
+  // Segunda antes das 03h ainda pertence à semana anterior.
+  if (weekday === 1 && hour < 3) daysBack = 7;
+
+  // Normaliza voltando `daysBack` dias no calendário da igreja.
+  const base = new Date(Date.UTC(year, month - 1, day));
+  base.setUTCDate(base.getUTCDate() - daysBack);
+
+  return fromChurchTime(
+    base.getUTCFullYear(),
+    base.getUTCMonth() + 1,
+    base.getUTCDate(),
+    3,
+    0
+  );
+}
+
+/**
+ * Fim da semana: a próxima segunda-feira às 03h (fuso da igreja).
  */
 export function getWeekEnd(date: Date = new Date()): Date {
-  const weekStart = getWeekStart(date);
-  const weekEnd = new Date(weekStart);
-  // O fim da semana é a próxima segunda-feira às 03h
-  weekEnd.setDate(weekEnd.getDate() + 7);
-  weekEnd.setHours(3, 0, 0, 0);
-  return weekEnd;
+  const start = getWeekStart(date);
+  const { year, month, day } = getChurchDateParts(start);
+  const base = new Date(Date.UTC(year, month - 1, day));
+  base.setUTCDate(base.getUTCDate() + 7);
+  return fromChurchTime(
+    base.getUTCFullYear(),
+    base.getUTCMonth() + 1,
+    base.getUTCDate(),
+    3,
+    0
+  );
 }
 
 /**
  * Início do mês civil (dia 1 às 00:00)
  */
 export function getMonthStart(date: Date = new Date()): Date {
-  return new Date(date.getFullYear(), date.getMonth(), 1, 0, 0, 0, 0);
+  const { year, month } = getChurchDateParts(date);
+  return fromChurchTime(year, month, 1, 0, 0);
 }
 
 /**
  * Início do próximo mês (fim exclusivo do mês atual)
  */
 export function getMonthEnd(date: Date = new Date()): Date {
-  return new Date(date.getFullYear(), date.getMonth() + 1, 1, 0, 0, 0, 0);
+  const { year, month } = getChurchDateParts(date);
+  const next = month === 12 ? { y: year + 1, m: 1 } : { y: year, m: month + 1 };
+  return fromChurchTime(next.y, next.m, 1, 0, 0);
 }
 
 /**
@@ -110,18 +178,20 @@ function combinations<T>(arr: T[], k: number): T[][] {
  * Retorna todos os domingos de um mês civil
  */
 export function getSundaysInMonth(date: Date = new Date()): Date[] {
-  const year = date.getFullYear();
-  const month = date.getMonth();
+  const { year, month } = getChurchDateParts(date);
   const sundays: Date[] = [];
-  const cursor = new Date(year, month, 1, 12, 0, 0, 0);
 
-  while (cursor.getDay() !== 0) {
-    cursor.setDate(cursor.getDate() + 1);
+  // Meio-dia do dia 1 no fuso da igreja: evita qualquer ambiguidade de
+  // virada de dia ao somar 7 dias.
+  const cursor = fromChurchTime(year, month, 1, 12, 0);
+
+  while (getChurchDateParts(cursor).weekday !== 0) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
 
-  while (cursor.getMonth() === month) {
+  while (getChurchDateParts(cursor).month === month) {
     sundays.push(new Date(cursor));
-    cursor.setDate(cursor.getDate() + 7);
+    cursor.setUTCDate(cursor.getUTCDate() + 7);
   }
 
   return sundays;
@@ -132,19 +202,16 @@ export function getSundaysInMonth(date: Date = new Date()): Date[] {
  */
 export function getAllSundaysOfYear(year: number): Date[] {
   const sundays: Date[] = [];
-  const date = new Date(year, 0, 1); // 1 de janeiro
+  const cursor = fromChurchTime(year, 1, 1, 12, 0);
 
-  // Encontrar o primeiro domingo do ano
-  while (date.getDay() !== 0) {
-    date.setDate(date.getDate() + 1);
+  while (getChurchDateParts(cursor).weekday !== 0) {
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
 
-  // Adicionar todos os domingos do ano
-  while (date.getFullYear() === year) {
-    const sunday = new Date(date);
-    sunday.setHours(0, 0, 0, 0);
-    sundays.push(sunday);
-    date.setDate(date.getDate() + 7); // Próximo domingo
+  while (getChurchDateParts(cursor).year === year) {
+    const { year: y, month: m, day } = getChurchDateParts(cursor);
+    sundays.push(fromChurchTime(y, m, day, 0, 0));
+    cursor.setUTCDate(cursor.getUTCDate() + 7);
   }
 
   return sundays;
