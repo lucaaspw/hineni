@@ -68,7 +68,8 @@ export const musicEditSchema = z.object({
       }
     ),
   isNewOfWeek: z.boolean().default(false),
-  tags: z.array(z.string()).default([]),
+  // Sem valor padrão: edição que não envia tags mantém as que já existem.
+  tags: z.array(z.string()).optional(),
 });
 
 // Schema para validação de login

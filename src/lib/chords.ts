@@ -168,7 +168,8 @@ function transposeToken(token: string, semitones: number, flats: boolean): strin
 
 /**
  * Transpõe uma cifra por semitons.
- * Só mexe em linhas de cifra; o resto (letra, títulos de seção) fica intacto.
+ * Só mexe em linhas de cifra, inclusive depois de um título de seção
+ * ("[Intro] F C G"); a letra e o próprio título ficam intactos.
  */
 export function transposeChordText(
   text: string,
@@ -181,8 +182,13 @@ export function transposeChordText(
   return text
     .split("\n")
     .map((line) => {
-      if (!isChordLine(line)) return line;
-      return line.replace(/\S+/g, (token) => transposeToken(token, semitones, flats));
+      const section = line.match(/^\s*\[[^\]]+\]\s*/)?.[0] ?? "";
+      const body = line.slice(section.length);
+      if (!isChordLine(body)) return line;
+      return (
+        section +
+        body.replace(/\S+/g, (token) => transposeToken(token, semitones, flats))
+      );
     })
     .join("\n");
 }

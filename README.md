@@ -58,8 +58,8 @@ DATABASE_URL="postgresql://username:password@localhost:5432/hineni"
 JWT_SECRET="sua-chave-secreta-aqui"
 
 # Admin Credentials
-ADMIN_USERNAME="hineni"
-ADMIN_PASSWORD="hineni25"
+ADMIN_USERNAME=""
+ADMIN_PASSWORD=""
 ```
 
 4. **Configure o banco de dados**
@@ -88,7 +88,6 @@ Acesse [http://localhost:3000](http://localhost:3000)
 Para que o PWA funcione corretamente, você precisa:
 
 1. **Criar os ícones PWA**:
-
    - Substitua `public/icon-192.png` por uma imagem 192x192px
    - Substitua `public/icon-512.png` por uma imagem 512x512px
 
@@ -98,8 +97,8 @@ Para que o PWA funcione corretamente, você precisa:
 
 ## 🔐 Credenciais Padrão
 
-- **Usuário**: `hineni`
-- **Senha**: `hineni25`
+- **Usuário**: ``
+- **Senha**: ``
 
 ⚠️ **Importante**: Altere essas credenciais em produção!
 

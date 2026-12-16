@@ -3,6 +3,7 @@
 import React, { useMemo, memo, useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Calendar, Users, Star } from "lucide-react";
+import { PageHero } from "@/components/page-hero";
 import { getChurchDateParts } from "@/lib/utils";
 
 interface EscalaItem {
@@ -204,26 +205,13 @@ const ScalePage = () => {
 
   return (
     <div className="min-h-[calc(100vh-3.5rem)]">
-      {/* Hero Section */}
-      <div className="relative overflow-hidden bg-gradient-to-br from-primary/10 via-background to-secondary/10">
-        <div className="absolute inset-0 bg-grid-white/[0.02] dark:bg-grid-black/[0.02] bg-[size:50px_50px]" />
-        <div className="relative container mx-auto px-4 sm:px-4 py-6 sm:py-6 md:py-8">
-          <div className="text-center space-y-2 sm:space-y-3 md:space-y-4 max-w-3xl mx-auto">
-            <div className="inline-flex items-center justify-center w-10 h-10 sm:w-10 sm:h-10 md:w-12 md:h-12 rounded-full bg-primary/10 mb-2 sm:mb-3 md:mb-4">
-              <Calendar className="w-5 h-5 sm:w-5 sm:h-5 md:w-6 md:h-6 text-primary" />
-            </div>
-            <h1 className="text-xl sm:text-2xl md:text-3xl lg:text-4xl font-bold tracking-tight px-2">
-              Escala de Adoração
-            </h1>
-            <p className="text-xs sm:text-sm md:text-base text-muted-foreground max-w-2xl mx-auto px-4 sm:px-4">
-              Confira quem estará ministrando nos próximos domingos
-            </p>
-          </div>
-        </div>
-      </div>
+      <PageHero
+        title="Escala de Adoração"
+        subtitle="Quem ministra nos próximos domingos"
+      />
 
       {/* Escala Section */}
-      <div className="container mx-auto px-4 sm:px-4 py-6 sm:py-6 md:py-8 max-w-6xl">
+      <div className="container mx-auto max-w-3xl px-4 py-6">
         {loading ? (
           <div className="flex items-center justify-center py-16">
             <div className="text-center space-y-4">

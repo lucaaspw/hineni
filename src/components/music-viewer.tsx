@@ -6,13 +6,12 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
-  DialogClose,
+  fullScreenDialog,
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
-import { Label } from "@/components/ui/label";
-import { Music, FileText, Guitar, X } from "lucide-react";
-import { disableBodyScroll, enableBodyScroll, truncateTitle } from "@/lib/utils";
+import { Play } from "lucide-react";
 import { AVAILABLE_KEYS } from "@/lib/chord-processor";
 import {
   detectKey,
@@ -40,62 +39,52 @@ interface MusicViewerProps {
   onOpenChange: (open: boolean) => void;
 }
 
+const FONT_SIZES = [14, 16, 18, 20, 24, 28];
+const FONT_STORAGE_KEY = "hineni-viewer-font";
+
 export const MusicViewer = memo(
   ({ music, open, onOpenChange }: MusicViewerProps) => {
     const [activeTab, setActiveTab] = useState("lyrics");
     const [selectedKey, setSelectedKey] = useState<string>("");
-    const [detectedKey, setDetectedKey] = useState<string | null>(null);
+    const [fontIndex, setFontIndex] = useState(1);
 
+    // O tamanho escolhido vale para todas as músicas.
     useEffect(() => {
-      let scrollY: number | undefined;
+      const saved = Number(localStorage.getItem(FONT_STORAGE_KEY) ?? 1);
+      if (FONT_SIZES[saved]) setFontIndex(saved);
+    }, []);
 
-      if (open) {
-        scrollY = disableBodyScroll();
-      } else {
-        enableBodyScroll(scrollY);
-      }
+    const changeFont = (step: number) => {
+      const next = fontIndex + step;
+      if (!FONT_SIZES[next]) return;
+      setFontIndex(next);
+      localStorage.setItem(FONT_STORAGE_KEY, String(next));
+    };
 
-      return () => {
-        if (open) {
-          enableBodyScroll(scrollY);
-        }
-      };
-    }, [open]);
+    const detectedKey = useMemo(
+      () => (music?.chords ? detectKey(music.chords) : null),
+      [music?.chords],
+    );
 
-    // Detectar tom original quando a música mudar
+    // Cada música abre na letra e no tom original; sem letra, abre na cifra.
     useEffect(() => {
-      if (music?.chords) {
-        const detected = detectKey(music.chords);
-        setDetectedKey(detected);
-        setSelectedKey(detected || "");
-      } else {
-        setDetectedKey(null);
-        setSelectedKey("");
-      }
-    }, [music?.chords]);
+      setActiveTab(
+        music && !music.lyrics && music.chords ? "chords" : "lyrics",
+      );
+      setSelectedKey(detectedKey || "");
+    }, [music, detectedKey]);
 
-    // Processar acordes com cores e transposição
     const coloredChords = useMemo(() => {
       if (!music?.chords) return null;
-
-      let chordsToProcess = music.chords;
-      if (
-        selectedKey &&
-        detectedKey &&
-        selectedKey !== detectedKey &&
-        selectedKey !== ""
-      ) {
-        const semitones = semitonesBetween(detectedKey, selectedKey);
-        if (semitones !== 0) {
-          chordsToProcess = transposeChordText(
-            music.chords,
-            semitones,
-            selectedKey
-          );
-        }
-      }
-
-      return processChordsWithColors(chordsToProcess);
+      const semitones =
+        detectedKey && selectedKey
+          ? semitonesBetween(detectedKey, selectedKey)
+          : 0;
+      return processChordsWithColors(
+        semitones
+          ? transposeChordText(music.chords, semitones, selectedKey)
+          : music.chords,
+      );
     }, [music?.chords, selectedKey, detectedKey]);
 
     if (!music) return null;
@@ -103,144 +92,131 @@ export const MusicViewer = memo(
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent
-          className="w-full h-full sm:w-auto sm:h-auto sm:max-w-2xl md:max-w-3xl lg:max-w-4xl sm:max-h-[calc(100vh-2rem)] p-0 overflow-hidden"
-          showCloseButton={false}
+          className={fullScreenDialog}
+          aria-describedby={undefined}
         >
-          <DialogHeader className="px-3 sm:px-4 md:px-6 pt-3 sm:pt-4 md:pt-6 pb-2 sm:pb-3 md:pb-4 flex-shrink-0 relative">
-            <DialogClose className="absolute inset-0 z-10 flex items-center justify-end p-3 sm:p-4 md:p-6 bg-transparent hover:bg-muted/20 transition-colors rounded-t-lg">
-              <div className="bg-background/90 backdrop-blur-sm rounded-full p-2 shadow-lg border">
-                <X className="w-4 h-4 sm:w-5 sm:h-5 text-foreground" />
-              </div>
-            </DialogClose>
-
-            <DialogTitle className="text-base sm:text-lg md:text-xl font-bold text-foreground flex items-center space-x-2 pr-6 sm:pr-8">
-              <Music className="w-4 h-4 sm:w-5 sm:h-5 md:w-6 md:h-6 text-primary" />
-              <span className="truncate">{truncateTitle(music.title)}</span>
-            </DialogTitle>
-            {music.artist && (
-              <p className="text-xs sm:text-sm md:text-base text-muted-foreground mt-1">
-                {music.artist}
-              </p>
-            )}
-          </DialogHeader>
-
-          <div
-            className="px-3 sm:py-3 sm:px-4 md:px-6 pb-6 sm:pb-4 md:pb-6 overflow-y-auto flex-1"
-            style={{
-              maxHeight: "calc(100vh - 120px)",
-              height: "calc(100vh - 120px)",
-            }}
+          <Tabs
+            value={activeTab}
+            onValueChange={setActiveTab}
+            className="flex min-h-0 flex-1 flex-col"
           >
-            <Tabs
-              value={activeTab}
-              onValueChange={setActiveTab}
-              className="space-y-3 sm:space-y-4"
-            >
-              <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger
-                  value="lyrics"
-                  className="flex items-center space-x-1 sm:space-x-2 text-xs sm:text-sm md:text-base"
-                >
-                  <FileText className="w-3 h-3 sm:w-4 sm:h-4" />
-                  <span>Letra</span>
-                </TabsTrigger>
-                <TabsTrigger
-                  value="chords"
-                  className="flex items-center space-x-1 sm:space-x-2 text-xs sm:text-sm md:text-base"
-                  disabled={!music.chords}
-                >
-                  <Guitar className="w-3 h-3 sm:w-4 sm:h-4" />
-                  <span>Cifra</span>
-                </TabsTrigger>
-              </TabsList>
+            <DialogHeader className="gap-0 border-b bg-gradient-to-b from-emerald-500/15 to-transparent px-4 pb-3 pt-5 sm:px-6">
+              <DialogTitle className="pr-10 text-xl leading-tight sm:text-2xl">
+                {music.title}
+              </DialogTitle>
+              {music.artist && (
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {music.artist}
+                </p>
+              )}
 
-              <TabsContent value="lyrics" className="space-y-0">
-                <div className="bg-muted/30 rounded-lg py-5 px-2 sm:p-3 md:p-4 lg:p-6">
-                  {music.lyrics ? (
-                    <pre className="whitespace-pre-wrap text-xs sm:text-sm md:text-base leading-relaxed font-sans text-foreground">
-                      {music.lyrics}
-                    </pre>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">
-                      Carregando a letra...
-                    </p>
-                  )}
-                </div>
-              </TabsContent>
-
-              <TabsContent value="chords" className="space-y-0">
-                {music.chords && (
-                  <div className="mt-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4">
-                    {detectedKey && (
-                      <div className="text-xs sm:text-sm text-muted-foreground">
-                        Tom original:{" "}
-                        <span className="font-semibold text-foreground">
-                          {detectedKey}
-                        </span>
-                      </div>
-                    )}
-                    <div className="flex items-center gap-2 flex-1 sm:flex-initial sm:min-w-[200px]">
-                      <Label
-                        htmlFor="key-select-viewer"
-                        className="text-xs sm:text-sm whitespace-nowrap"
-                      >
-                        Transpor para:
-                      </Label>
-                      <Select
-                        id="key-select-viewer"
-                        value={selectedKey || detectedKey || ""}
-                        onChange={(e) => {
-                          const newKey = e.target.value;
-                          if (newKey === detectedKey || newKey === "") {
-                            setSelectedKey(detectedKey || "");
-                          } else {
-                            setSelectedKey(newKey);
-                          }
-                        }}
-                        className="flex-1"
-                      >
-                        <option value={detectedKey || ""}>
-                          {detectedKey || "Tom original"}
-                        </option>
-                        {AVAILABLE_KEYS.filter(
-                          (key) => key !== detectedKey
-                        ).map((key) => (
-                          <option key={key} value={key}>
-                            {key}
-                          </option>
-                        ))}
-                      </Select>
-                    </div>
-                  </div>
+              <div className="mt-4 flex items-center gap-2">
+                <TabsList className="grid flex-1 grid-cols-2 rounded-xl p-1 sm:max-w-xs">
+                  <TabsTrigger value="lyrics" className="rounded-lg">
+                    Letra
+                  </TabsTrigger>
+                  <TabsTrigger
+                    value="chords"
+                    className="rounded-lg"
+                    disabled={!music.chords}
+                  >
+                    {music.chords ? "Cifra" : "Sem cifra"}
+                  </TabsTrigger>
+                </TabsList>
+                {music.externalLink && (
+                  <Button asChild variant="outline" className="ml-auto h-11">
+                    <a
+                      href={music.externalLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <Play className="h-4 w-4 fill-current" />
+                      Ouvir
+                    </a>
+                  </Button>
                 )}
-                {music.chords ? (
-                  <div className="bg-muted/30 rounded-lg py-5 px-2 sm:p-3 md:p-4 lg:p-6">
-                    <pre className="whitespace-pre-wrap text-xs sm:text-sm md:text-base leading-relaxed font-mono text-foreground">
-                      {coloredChords}
-                    </pre>
-                  </div>
+              </div>
+            </DialogHeader>
+
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+              <TabsContent value="lyrics" className="mt-0">
+                {music.lyrics ? (
+                  <p
+                    className="whitespace-pre-wrap leading-relaxed"
+                    style={{ fontSize: FONT_SIZES[fontIndex] }}
+                  >
+                    {music.lyrics}
+                  </p>
                 ) : (
-                  <div className="flex items-center justify-center h-24 sm:h-32 text-center">
-                    <div className="space-y-2 sm:space-y-4">
-                      <Guitar className="w-8 h-8 sm:w-12 sm:h-12 text-muted-foreground mx-auto" />
-                      <div>
-                        <h3 className="text-sm sm:text-lg font-semibold mb-1 sm:mb-2">
-                          Cifra não disponível
-                        </h3>
-                        <p className="text-xs sm:text-sm text-muted-foreground">
-                          Esta música ainda não possui cifra cadastrada.
-                        </p>
-                      </div>
-                    </div>
-                  </div>
+                  <p className="text-muted-foreground">
+                    Esta música ainda não possui letra cadastrada.
+                  </p>
                 )}
               </TabsContent>
-            </Tabs>
-          </div>
+
+              {/* Sem quebra de linha: quebrar desalinha o acorde da sílaba. */}
+              <TabsContent value="chords" className="mt-0 overflow-x-auto">
+                <pre
+                  className="whitespace-pre font-mono leading-relaxed"
+                  style={{ fontSize: FONT_SIZES[fontIndex] - 2 }}
+                >
+                  {coloredChords}
+                </pre>
+              </TabsContent>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 border-t px-4 py-2 sm:px-6">
+              {activeTab === "chords" && detectedKey ? (
+                <label className="flex items-center gap-2 text-sm">
+                  Tom
+                  <Select
+                    value={selectedKey || detectedKey}
+                    onChange={(e) => setSelectedKey(e.target.value)}
+                    className="h-11 w-auto min-w-28"
+                  >
+                    <option value={detectedKey}>
+                      {detectedKey} (original)
+                    </option>
+                    {AVAILABLE_KEYS.filter((key) => key !== detectedKey).map(
+                      (key) => (
+                        <option key={key} value={key}>
+                          {key}
+                        </option>
+                      ),
+                    )}
+                  </Select>
+                </label>
+              ) : (
+                <span className="text-sm text-muted-foreground">
+                  Tamanho do texto
+                </span>
+              )}
+              <div className="flex gap-1">
+                <Button
+                  variant="outline"
+                  className="h-11 w-11 p-0"
+                  onClick={() => changeFont(-1)}
+                  disabled={fontIndex === 0}
+                  aria-label="Diminuir texto"
+                >
+                  A−
+                </Button>
+                <Button
+                  variant="outline"
+                  className="h-11 w-11 p-0 text-lg"
+                  onClick={() => changeFont(1)}
+                  disabled={fontIndex === FONT_SIZES.length - 1}
+                  aria-label="Aumentar texto"
+                >
+                  A+
+                </Button>
+              </div>
+            </div>
+          </Tabs>
         </DialogContent>
       </Dialog>
     );
-  }
+  },
 );
 
 MusicViewer.displayName = "MusicViewer";
@@ -272,7 +248,7 @@ function processChordsWithColors(chordsText: string): React.ReactNode[] {
             style={{ color: CHORD_COLOR, fontWeight: 600 }}
           >
             {piece}
-          </span>
+          </span>,
         );
       } else {
         nodes.push(piece);
