@@ -146,7 +146,11 @@ export function Header() {
                 <Menu className="w-4 h-4" />
               </Button>
             </SheetTrigger>
-            <SheetContent side="right" className="w-[280px] sm:w-[350px]">
+            <SheetContent
+              side="right"
+              className="w-[280px] sm:w-[350px]"
+              aria-describedby={undefined}
+            >
               <SheetHeader>
                 <SheetTitle className="flex items-center space-x-2">
                   <Music className="w-5 h-5" />

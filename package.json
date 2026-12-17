@@ -8,6 +8,7 @@
     "build": "prisma generate && next build",
     "start": "next start",
     "lint": "next lint",
+    "test": "tsx --test tests/chords.test.ts tests/search.test.ts tests/validations.test.ts tests/week.test.ts",
     "db:push": "prisma db push",
     "db:seed": "tsx scripts/seed.ts",
     "db:migrate": "tsx scripts/migrate.ts",
